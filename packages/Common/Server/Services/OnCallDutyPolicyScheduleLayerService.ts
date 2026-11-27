@@ -163,6 +163,21 @@ export class Service extends ProjectReferencesService<Model> {
       return;
     }
 
+    /*
+     * A restriction type the scheduler does not know - most often the key
+     * spelled "restrictionType" instead of the stored "restictionType" -
+     * leaves the layer with no shifts at all, so it pages nobody (#11269).
+     */
+    if (
+      !Object.values(RestrictionType).includes(
+        parsed.restictionType as RestrictionType,
+      )
+    ) {
+      throw new BadDataException(
+        'Restriction times need a restriction type of None, Daily or Weekly, under the key "restictionType" (spelled without the second "r"). Leave restrictionTimes out to keep this layer on call around the clock.',
+      );
+    }
+
     if (
       parsed.restictionType === RestrictionType.Daily &&
       parsed.dayRestrictionTimes &&
