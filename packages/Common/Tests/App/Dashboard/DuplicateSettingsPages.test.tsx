@@ -405,9 +405,9 @@ describe("the on-call schedule's Duplicate", () => {
     },
   };
 
-  const answerLayers: (
+  const answerLayers: (layers: Array<OnCallDutyPolicyScheduleLayer>) => void = (
     layers: Array<OnCallDutyPolicyScheduleLayer>,
-  ) => void = (layers: Array<OnCallDutyPolicyScheduleLayer>): void => {
+  ): void => {
     mockGetList.mockImplementation(async (): Promise<unknown> => {
       return { data: layers, count: layers.length, skip: 0, limit: 10 };
     });
