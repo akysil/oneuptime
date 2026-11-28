@@ -6,6 +6,7 @@ import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import DayOfWeek from "../../../Types/Day/DayOfWeek";
 import EventInterval from "../../../Types/Events/EventInterval";
+import BadDataException from "../../../Types/Exception/BadDataException";
 import Recurring from "../../../Types/Events/Recurring";
 import ObjectID from "../../../Types/ObjectID";
 import RestrictionTimes, {
@@ -123,6 +124,38 @@ function restrictionTimesOf(row: StoredRow): RestrictionTimes {
     : RestrictionTimes.fromJSON(value as any);
 }
 
+// Restriction times as the API receives them: JSON, not the class.
+function restrictionTimesJson(
+  value: Record<string, unknown>,
+): RestrictionTimes {
+  return {
+    _type: "RestrictionTimes",
+    value: {
+      dayRestrictionTimes: null,
+      weeklyRestrictionTimes: [],
+      ...value,
+    },
+  } as unknown as RestrictionTimes;
+}
+
+async function expectRefusedForItsRestrictionType(
+  write: Promise<unknown>,
+): Promise<void> {
+  const error: unknown = await write.then(
+    () => {
+      return undefined;
+    },
+    (refusal: unknown) => {
+      return refusal;
+    },
+  );
+
+  expect(error).toBeInstanceOf(BadDataException);
+  expect((error as BadDataException).message).toBe(
+    'Restriction times need a restriction type of None, Daily or Weekly, under the key "restictionType" (spelled without the second "r"). Set it to None to keep this layer on call around the clock.',
+  );
+}
+
 describe("OnCallDutyPolicyScheduleLayerService.create", () => {
   let table: InMemoryTable;
 
@@ -224,55 +257,18 @@ describe("OnCallDutyPolicyScheduleLayerService.create", () => {
       restrictionTimesOf(table.inserts[1]!),
     );
   });
-});
 
-/*
- * RESTRICTION TIMES WITH NO RESTRICTION TYPE THE SCHEDULER KNOWS ARE REFUSED
- * (#11269).
- *
- * The key is spelled "restictionType". A client that sent the natural
- * spelling, "restrictionType", got a layer with no restriction type, which
- * the scheduler turns into no shifts at all: the layer paged nobody, and the
- * write said nothing. These send restriction times as the API receives
- * them, as JSON.
- */
-function restrictionTimesJson(
-  value: Record<string, unknown>,
-): RestrictionTimes {
-  return {
-    _type: "RestrictionTimes",
-    value: {
-      dayRestrictionTimes: null,
-      weeklyRestrictionTimes: [],
-      ...value,
-    },
-  } as unknown as RestrictionTimes;
-}
-
-const NO_KNOWN_TYPE: RegExp =
-  /restriction type of None, Daily or Weekly, under the key "restictionType"/;
-
-describe("OnCallDutyPolicyScheduleLayerService restriction type", () => {
-  let table: InMemoryTable;
-
-  beforeEach(() => {
-    table = useInMemoryTable(OnCallDutyPolicyScheduleLayerService, []);
-    stubProjectDirectory({});
-
-    getJestSpyOn(
-      OnCallDutyPolicyScheduleService,
-      "refreshCurrentUserIdAndHandoffTimeInSchedule",
-    ).mockResolvedValue(undefined);
-    getJestSpyOn(
-      OnCallDutyPolicyScheduleService,
-      "propagateShiftConfigChange",
-    ).mockResolvedValue(undefined);
-  });
-
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
+  /*
+   * RESTRICTION TIMES WITH NO RESTRICTION TYPE THE SCHEDULER KNOWS ARE
+   * REFUSED (#11269).
+   *
+   * The key is spelled "restictionType". A client that sent the natural
+   * spelling, "restrictionType", got a layer with no restriction type,
+   * which the scheduler turns into no shifts at all: the layer paged
+   * nobody, and the write said nothing. These send restriction times as
+   * the API receives them, as JSON, and expect a BadDataException (a 400)
+   * that says how to put it right on a create and on an update alike.
+   */
   test.each([
     ["spelled restrictionType", { restrictionType: "None" }],
     ["left out", {}],
@@ -280,12 +276,12 @@ describe("OnCallDutyPolicyScheduleLayerService restriction type", () => {
   ])(
     "a layer created with the restriction type %s is refused and not stored",
     async (_name: string, value: Record<string, unknown>) => {
-      await expect(
+      await expectRefusedForItsRestrictionType(
         OnCallDutyPolicyScheduleLayerService.create({
           data: layer({ restrictionTimes: restrictionTimesJson(value) }),
           props: adminProps(),
         }),
-      ).rejects.toThrow(NO_KNOWN_TYPE);
+      );
 
       expect(table.inserts).toHaveLength(0);
     },
@@ -312,7 +308,7 @@ describe("OnCallDutyPolicyScheduleLayerService restriction type", () => {
         props: adminProps(),
       });
 
-    await expect(
+    await expectRefusedForItsRestrictionType(
       OnCallDutyPolicyScheduleLayerService.updateOneById({
         id: created.id!,
         data: {
@@ -320,8 +316,33 @@ describe("OnCallDutyPolicyScheduleLayerService restriction type", () => {
         },
         props: adminProps(),
       }),
-    ).rejects.toThrow(NO_KNOWN_TYPE);
+    );
 
     expect(table.updates).toHaveLength(0);
+  });
+
+  test("a layer stored with the restriction type spelled restrictionType is put right by setting restictionType to None", async () => {
+    const created: OnCallDutyPolicyScheduleLayer =
+      await OnCallDutyPolicyScheduleLayerService.create({
+        data: layer({}),
+        props: adminProps(),
+      });
+
+    // Written before the refusal existed.
+    table.get(created.id!)!["restrictionTimes"] = restrictionTimesJson({
+      restrictionType: "None",
+    });
+
+    await OnCallDutyPolicyScheduleLayerService.updateOneById({
+      id: created.id!,
+      data: {
+        restrictionTimes: restrictionTimesJson({ restictionType: "None" }),
+      },
+      props: adminProps(),
+    });
+
+    expect(restrictionTimesOf(table.get(created.id!)!).restictionType).toBe(
+      RestrictionType.None,
+    );
   });
 });

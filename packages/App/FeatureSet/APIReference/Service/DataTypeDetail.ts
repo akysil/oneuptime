@@ -999,11 +999,11 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
     isEnum: false,
     properties: [
       {
-        name: "restrictionType",
+        name: "restictionType",
         type: "RestrictionType (enum)",
         required: true,
         description:
-          "The type of restriction. Possible values: None, Daily, Weekly. 'None' means the policy is always active.",
+          "The type of restriction. Possible values: None, Daily, Weekly. 'None' means the policy is always active. The key is spelled restictionType, without the second 'r': restriction times without it are refused.",
       },
       {
         name: "dayRestrictionTimes",
@@ -1025,7 +1025,7 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
       {
         _type: "RestrictionTimes",
         value: {
-          restrictionType: "Daily",
+          restictionType: "Daily",
           dayRestrictionTimes: { startTime: "09:00", endTime: "17:00" },
           weeklyRestrictionTimes: null,
         },

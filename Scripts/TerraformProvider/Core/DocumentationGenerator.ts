@@ -1729,7 +1729,7 @@ rotation = jsonencode({
 
 ### Restriction times
 
-When the layer is on call. \`restictionType\` is the key's real name, without the second "r": the server ignores a key spelled any other way.
+When the layer is on call. \`restictionType\` is the key's real name, without the second "r": the server refuses restriction times that have no \`restictionType\`, or one other than \`None\`, \`Daily\` or \`Weekly\`.
 
 - \`None\`: around the clock.
 
