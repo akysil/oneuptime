@@ -17,6 +17,9 @@ import {
 import ScheduleResolution, {
   NextInRotation,
 } from "../../Types/OnCallDutyPolicy/ScheduleResolution";
+import ScheduleShiftUtil, {
+  OnCallShift,
+} from "../../Types/OnCallDutyPolicy/ScheduleShiftUtil";
 import { RestrictionType } from "../../Types/OnCallDutyPolicy/RestrictionTimes";
 import Recurring from "../../Types/Events/Recurring";
 import UserOverrideUtil, {
@@ -1788,20 +1791,57 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     logger.debug("Fetching events for scheduleId: " + scheduleId.toString(), {
       onCallDutyPolicyScheduleId: scheduleId.toString(),
     } as LogAttributes);
-    const events: Array<CalendarEvent> | null =
-      await this.getEventByIndexInSchedule({
-        scheduleId: scheduleId,
-        getNumberOfEvents: 2,
-        onCallDutyPolicyId: options?.onCallDutyPolicyId,
-        layerReads: layerReads,
+
+    /*
+     * One shift can be more than one segment: active hours that run
+     * overnight (17:00 to 07:00) cover a night as two, split at midnight.
+     * Join the segments of one shift as the calendar feed does (same user,
+     * override, layer and rotation turn, touching), so the roster hands off
+     * at 07:00 rather than at 23:59 (#11268). Read until a third shift
+     * starts, or the schedule has no more, so the next one is whole too.
+     */
+    let numberOfEvents: number = 6;
+    let shifts: Array<OnCallShift> = [];
+
+    for (;;) {
+      const events: Array<CalendarEvent> = await this.getEventByIndexInSchedule(
+        {
+          scheduleId: scheduleId,
+          getNumberOfEvents: numberOfEvents,
+          onCallDutyPolicyId: options?.onCallDutyPolicyId,
+          layerReads: layerReads,
+        },
+      );
+
+      logger.debug("Events fetched: " + JSON.stringify(events), {
+        onCallDutyPolicyScheduleId: scheduleId.toString(),
+      } as LogAttributes);
+
+      shifts = ScheduleShiftUtil.groupEventsIntoShifts(events, {
+        groupKey: ScheduleShiftUtil.groupKeyByUserOverrideAndLayer,
       });
 
-    logger.debug("Events fetched: " + JSON.stringify(events), {
-      onCallDutyPolicyScheduleId: scheduleId.toString(),
-    } as LogAttributes);
+      if (
+        shifts.length > 2 ||
+        events.length < numberOfEvents ||
+        numberOfEvents >= 96
+      ) {
+        break;
+      }
 
-    let currentEvent: CalendarEvent | null = events[0] || null;
-    let nextEvent: CalendarEvent | null = events[1] || null;
+      numberOfEvents = numberOfEvents * 2;
+    }
+
+    const toEvent: (shift: OnCallShift | undefined) => CalendarEvent | null = (
+      shift: OnCallShift | undefined,
+    ): CalendarEvent | null => {
+      return shift
+        ? { id: 0, title: shift.userId, start: shift.start, end: shift.end }
+        : null;
+    };
+
+    let currentEvent: CalendarEvent | null = toEvent(shifts[0]);
+    let nextEvent: CalendarEvent | null = toEvent(shifts[1]);
 
     logger.debug("Current event: " + JSON.stringify(currentEvent), {
       onCallDutyPolicyScheduleId: scheduleId.toString(),
