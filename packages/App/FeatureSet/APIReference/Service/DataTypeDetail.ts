@@ -1003,7 +1003,7 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         type: "RestrictionType (enum)",
         required: true,
         description:
-          "The type of restriction. Possible values: None, Daily, Weekly. 'None' means the policy is always active. The key is spelled restictionType, without the second 'r': restriction times without it are refused.",
+          "The type of restriction. Possible values: None, Daily, Weekly. 'None' means the policy is always active. The key is spelled restictionType, without the second 'r': creating or updating an on-call schedule layer with restriction times that lack it, or that set another value, is refused.",
       },
       {
         name: "dayRestrictionTimes",
