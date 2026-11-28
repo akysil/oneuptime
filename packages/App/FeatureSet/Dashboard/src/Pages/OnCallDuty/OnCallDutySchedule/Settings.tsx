@@ -16,11 +16,92 @@ import PageMap from "../../../Utils/PageMap";
 import PageComponentProps from "../../PageComponentProps";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import { isNameTakenRefusal } from "Common/Types/Database/UniqueName";
+import RestrictionTimes, {
+  RestrictionType,
+} from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
+import { JSONObject } from "Common/Types/JSON";
+
+/*
+ * The first layer whose restriction times hold a restriction type the
+ * scheduler does not know - the key spelled "restrictionType" by an API
+ * client, say (#11269). The server refuses such a layer's copy, reading
+ * restriction times as it does here (OnCallDutyPolicyScheduleLayerService):
+ * restriction times it cannot read at all are left to it.
+ */
+export const findLayerWithUnknownRestrictionType: (
+  layers: Array<OnCallDutyPolicyScheduleLayer>,
+) => OnCallDutyPolicyScheduleLayer | undefined = (
+  layers: Array<OnCallDutyPolicyScheduleLayer>,
+): OnCallDutyPolicyScheduleLayer | undefined => {
+  return layers.find((layer: OnCallDutyPolicyScheduleLayer): boolean => {
+    if (!layer.restrictionTimes) {
+      return false;
+    }
+
+    let restrictionTimes: RestrictionTimes;
+
+    try {
+      restrictionTimes = RestrictionTimes.fromJSON(
+        layer.restrictionTimes as RestrictionTimes | JSONObject,
+      );
+    } catch {
+      return false;
+    }
+
+    return !Object.values(RestrictionType).includes(
+      restrictionTimes.restictionType,
+    );
+  });
+};
 
 const OnCallDutyScheduleSettings: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
+
+  /*
+   * The copy's layers are made after the copy itself, so a layer the server
+   * would refuse is looked for first: Duplicate then names the layer to put
+   * right and makes nothing, rather than a copy without that layer.
+   */
+  const refuseLayersTheCopyCannotHave: (
+    copy: OnCallDutySchedule,
+  ) => Promise<void> = async (copy: OnCallDutySchedule): Promise<void> => {
+    const projectId: ObjectID | null =
+      copy.projectId || ProjectUtil.getCurrentProjectId();
+
+    if (!projectId) {
+      return;
+    }
+
+    const layers: ListResult<OnCallDutyPolicyScheduleLayer> =
+      await ModelAPI.getList<OnCallDutyPolicyScheduleLayer>({
+        modelType: OnCallDutyPolicyScheduleLayer,
+        query: {
+          onCallDutyPolicyScheduleId: modelId,
+          projectId: projectId,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        select: {
+          _id: true,
+          name: true,
+          restrictionTimes: true,
+        },
+        sort: {
+          order: SortOrder.Ascending,
+        },
+      });
+
+    const refusedLayer: OnCallDutyPolicyScheduleLayer | undefined =
+      findLayerWithUnknownRestrictionType(layers.data);
+
+    if (refusedLayer) {
+      throw new Error(
+        `The layer "${refusedLayer.name || ""}" has no restriction type of None, Daily or Weekly, so it cannot be copied. Choose when that layer is on call on this schedule's Layers page, then duplicate the schedule again.`,
+      );
+    }
+  };
 
   const duplicateScheduleLayers: (
     newSchedule: OnCallDutySchedule,
@@ -186,6 +267,7 @@ const OnCallDutyScheduleSettings: FunctionComponent<
             labels: true,
             projectId: true,
           }}
+          prepareCopy={refuseLayersTheCopyCannotHave}
           onDuplicateSuccess={duplicateScheduleLayers}
           navigateToOnSuccess={RouteUtil.populateRouteParams(
             RouteMap[PageMap.ON_CALL_DUTY_SCHEDULES] as Route,

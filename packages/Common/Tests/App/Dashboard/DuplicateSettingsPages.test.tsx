@@ -122,7 +122,13 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 
 import DashboardSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/Dashboards/View/Settings";
 import MonitorSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Settings";
-import OnCallDutyScheduleSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Settings";
+import OnCallDutyScheduleSettings, {
+  findLayerWithUnknownRestrictionType,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Settings";
+import OnCallDutyPolicyScheduleLayer from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
+import RestrictionTimes, {
+  RestrictionType,
+} from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
 import WorkflowSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/Workflow/View/Settings";
 import FormDuplicate, {
   prepareFormCopy,
@@ -139,7 +145,7 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import Dashboard from "../../../Models/DatabaseModels/Dashboard";
 import Form from "../../../Models/DatabaseModels/Form";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
-import { JSONArray } from "../../../Types/JSON";
+import { JSONArray, JSONObject } from "../../../Types/JSON";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import FormTargetType from "../../../Types/Form/FormTargetType";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
@@ -358,6 +364,118 @@ describe("the monitor's Duplicate", () => {
     expect(disable).toBeDefined();
     expect(disable?.defaultValue).toBe(true);
   });
+});
+
+/*
+ * The schedule's layers are copied after the schedule (onDuplicateSuccess),
+ * and the server refuses a layer whose restriction type the scheduler does
+ * not know (#11269). So that layer is looked for before the copy is made:
+ * a copy that would lose it is never made.
+ */
+describe("the on-call schedule's Duplicate", () => {
+  const schedulePage: DuplicatePage = PAGES.find(
+    (page: DuplicatePage): boolean => {
+      return page.modelType === OnCallDutyPolicySchedule;
+    },
+  )!;
+
+  type LayerOf = (
+    name: string,
+    restrictionTimes: unknown,
+  ) => OnCallDutyPolicyScheduleLayer;
+
+  const layerOf: LayerOf = (
+    name: string,
+    restrictionTimes: unknown,
+  ): OnCallDutyPolicyScheduleLayer => {
+    const layer: OnCallDutyPolicyScheduleLayer =
+      new OnCallDutyPolicyScheduleLayer();
+    layer.name = name;
+    layer.restrictionTimes = restrictionTimes as RestrictionTimes;
+    return layer;
+  };
+
+  // As an API client stored it: the key spelled "restrictionType".
+  const misspelled: JSONObject = {
+    _type: "RestrictionTimes",
+    value: {
+      restrictionType: "None",
+      dayRestrictionTimes: null,
+      weeklyRestrictionTimes: [],
+    },
+  };
+
+  const answerLayers: (
+    layers: Array<OnCallDutyPolicyScheduleLayer>,
+  ) => void = (layers: Array<OnCallDutyPolicyScheduleLayer>): void => {
+    mockGetList.mockImplementation(async (): Promise<unknown> => {
+      return { data: layers, count: layers.length, skip: 0, limit: 10 };
+    });
+  };
+
+  test("a layer stored with the restriction type spelled restrictionType stops the copy before it is made, naming the layer", async () => {
+    const props: Record<string, unknown> = await renderPage(schedulePage);
+    const prepareCopy: (copy: OnCallDutyPolicySchedule) => Promise<void> =
+      props["prepareCopy"] as (copy: OnCallDutyPolicySchedule) => Promise<void>;
+
+    answerLayers([
+      layerOf("Primary", RestrictionTimes.getDefault()),
+      layerOf("Night rotation", misspelled),
+    ]);
+
+    await expect(prepareCopy(new OnCallDutyPolicySchedule())).rejects.toThrow(
+      'The layer "Night rotation" has no restriction type of None, Daily or Weekly, so it cannot be copied.',
+    );
+    expect(mockGetList.mock.calls[0]?.[0]).toMatchObject({
+      modelType: OnCallDutyPolicyScheduleLayer,
+      query: { onCallDutyPolicyScheduleId: RECORD_ID, projectId: PROJECT_ID },
+    });
+  });
+
+  test("layers the server accepts let the copy be made", async () => {
+    const props: Record<string, unknown> = await renderPage(schedulePage);
+    const prepareCopy: (copy: OnCallDutyPolicySchedule) => Promise<void> =
+      props["prepareCopy"] as (copy: OnCallDutyPolicySchedule) => Promise<void>;
+
+    const daily: RestrictionTimes = RestrictionTimes.getDefault();
+    daily.restictionType = RestrictionType.Daily;
+
+    answerLayers([
+      layerOf("Primary", RestrictionTimes.getDefault()),
+      layerOf("Office hours", daily.toJSON()),
+      layerOf("No restriction times", undefined),
+    ]);
+
+    await expect(
+      prepareCopy(new OnCallDutyPolicySchedule()),
+    ).resolves.toBeUndefined();
+  });
+
+  test.each([
+    ["missing", undefined],
+    ["unknown", "Hourly"],
+  ])(
+    "finds a layer whose restriction type is %s, as a model or as JSON",
+    (_kind: string, restictionType: string | undefined) => {
+      const json: JSONObject = {
+        _type: "RestrictionTimes",
+        value: {
+          restictionType: restictionType || null,
+          dayRestrictionTimes: null,
+          weeklyRestrictionTimes: [],
+        },
+      };
+
+      expect(
+        findLayerWithUnknownRestrictionType([layerOf("As JSON", json)])?.name,
+      ).toBe("As JSON");
+      expect(
+        findLayerWithUnknownRestrictionType([
+          layerOf("As a model", RestrictionTimes.fromJSON(json)),
+        ])?.name,
+      ).toBe("As a model");
+    },
+  );
 });
 
 describe("the form's Duplicate", () => {
