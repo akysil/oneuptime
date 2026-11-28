@@ -17,9 +17,7 @@ import {
 import ScheduleResolution, {
   NextInRotation,
 } from "../../Types/OnCallDutyPolicy/ScheduleResolution";
-import ScheduleShiftUtil, {
-  OnCallShift,
-} from "../../Types/OnCallDutyPolicy/ScheduleShiftUtil";
+import ScheduleShiftUtil from "../../Types/OnCallDutyPolicy/ScheduleShiftUtil";
 import { RestrictionType } from "../../Types/OnCallDutyPolicy/RestrictionTimes";
 import Recurring from "../../Types/Events/Recurring";
 import UserOverrideUtil, {
@@ -1792,56 +1790,51 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       onCallDutyPolicyScheduleId: scheduleId.toString(),
     } as LogAttributes);
 
+    let events: Array<CalendarEvent> = await this.getEventByIndexInSchedule({
+      scheduleId: scheduleId,
+      getNumberOfEvents: 2,
+      onCallDutyPolicyId: options?.onCallDutyPolicyId,
+      layerReads: layerReads,
+    });
+
     /*
-     * One shift can be more than one segment: active hours that run
-     * overnight (17:00 to 07:00) cover a night as two, split at midnight.
-     * Join the segments of one shift as the calendar feed does (same user,
-     * override, layer and rotation turn, touching), so the roster hands off
-     * at 07:00 rather than at 23:59 (#11268). Read until a third shift
-     * starts, or the schedule has no more, so the next one is whole too.
+     * Active hours that run overnight (17:00 to 07:00) cover a night as two
+     * segments, split at midnight in the schedule's timezone (LayerUtil), so
+     * the first ends at 23:59:59.999 and the roster handed off there (#11268).
+     * Join each such night back into one shift; when a split is among the
+     * first two segments, read two more so the next shift is whole too.
      */
-    let numberOfEvents: number = 6;
-    let shifts: Array<OnCallShift> = [];
+    const { layerProps } = await this.readScheduleLayerProps(
+      scheduleId,
+      layerReads,
+    );
+    const timezone: string | undefined = layerProps[0]?.timezone;
 
-    for (;;) {
-      const events: Array<CalendarEvent> = await this.getEventByIndexInSchedule(
-        {
-          scheduleId: scheduleId,
-          getNumberOfEvents: numberOfEvents,
-          onCallDutyPolicyId: options?.onCallDutyPolicyId,
-          layerReads: layerReads,
-        },
-      );
-
-      logger.debug("Events fetched: " + JSON.stringify(events), {
-        onCallDutyPolicyScheduleId: scheduleId.toString(),
-      } as LogAttributes);
-
-      shifts = ScheduleShiftUtil.groupEventsIntoShifts(events, {
-        groupKey: ScheduleShiftUtil.groupKeyByUserOverrideAndLayer,
+    if (
+      events.length === 2 &&
+      events.some((event: CalendarEvent) => {
+        return Service.endsAtMidnightSplit(event, timezone);
+      })
+    ) {
+      events = await this.getEventByIndexInSchedule({
+        scheduleId: scheduleId,
+        getNumberOfEvents: 4,
+        onCallDutyPolicyId: options?.onCallDutyPolicyId,
+        layerReads: layerReads,
       });
-
-      if (
-        shifts.length > 2 ||
-        events.length < numberOfEvents ||
-        numberOfEvents >= 96
-      ) {
-        break;
-      }
-
-      numberOfEvents = numberOfEvents * 2;
     }
 
-    const toEvent: (shift: OnCallShift | undefined) => CalendarEvent | null = (
-      shift: OnCallShift | undefined,
-    ): CalendarEvent | null => {
-      return shift
-        ? { id: 0, title: shift.userId, start: shift.start, end: shift.end }
-        : null;
-    };
+    logger.debug("Events fetched: " + JSON.stringify(events), {
+      onCallDutyPolicyScheduleId: scheduleId.toString(),
+    } as LogAttributes);
 
-    let currentEvent: CalendarEvent | null = toEvent(shifts[0]);
-    let nextEvent: CalendarEvent | null = toEvent(shifts[1]);
+    const shifts: Array<CalendarEvent> = Service.joinMidnightSplits(
+      events,
+      timezone,
+    );
+
+    let currentEvent: CalendarEvent | null = shifts[0] || null;
+    let nextEvent: CalendarEvent | null = shifts[1] || null;
 
     logger.debug("Current event: " + JSON.stringify(currentEvent), {
       onCallDutyPolicyScheduleId: scheduleId.toString(),
@@ -3412,6 +3405,60 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     }
 
     return windowEnd;
+  }
+
+  /*
+   * Whether a segment is the first half of an overnight active-hours window:
+   * it ends at the last millisecond of a day in the schedule's timezone,
+   * where LayerUtil.getEventsByDailyRestriction splits the window.
+   */
+  private static endsAtMidnightSplit(
+    event: CalendarEvent,
+    timezone: string | undefined,
+  ): boolean {
+    return (
+      OneUptimeDate.getEndOfDay(event.end, timezone).getTime() ===
+      event.end.getTime()
+    );
+  }
+
+  /*
+   * The roster's segments with each overnight window LayerUtil split at
+   * midnight joined back into one: a segment that ends at a midnight split
+   * takes the end of the next one when the same person, with the same cover
+   * if it is an override, is on call from that midnight. The next one starts
+   * 1 ms later, or 1 s more when a rotation turn starts at that midnight
+   * (the engine's seam). Every other boundary is kept as it was: a hand-off
+   * at any other moment, or to somebody else at midnight.
+   */
+  private static joinMidnightSplits(
+    events: Array<CalendarEvent>,
+    timezone: string | undefined,
+  ): Array<CalendarEvent> {
+    const joined: Array<CalendarEvent> = [];
+
+    for (const event of events) {
+      const last: CalendarEvent | undefined = joined[joined.length - 1];
+
+      if (last && Service.endsAtMidnightSplit(last, timezone)) {
+        const gapInMilliseconds: number =
+          event.start.getTime() - last.end.getTime();
+
+        if (
+          gapInMilliseconds > 0 &&
+          gapInMilliseconds <= 5000 &&
+          ScheduleShiftUtil.groupKeyByUserAndOverride(last) ===
+            ScheduleShiftUtil.groupKeyByUserAndOverride(event)
+        ) {
+          joined[joined.length - 1] = { ...last, end: event.end };
+          continue;
+        }
+      }
+
+      joined.push(event);
+    }
+
+    return joined;
   }
 
   /*

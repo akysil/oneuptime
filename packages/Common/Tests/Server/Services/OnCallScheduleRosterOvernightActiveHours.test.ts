@@ -14,6 +14,7 @@ import {
   installFakeDb,
   makeLayer,
   makeLayerUser,
+  makeOverride,
   makeSchedule,
   makeUser,
   oid,
@@ -164,6 +165,8 @@ describe("The roster of overnight active hours (17:00 to 07:00)", () => {
     expect(roster.handOffTimeAt).toBe("2026-11-27T06:00:00.000Z");
     expect(roster.nextUserId).toBe(ANA);
     expect(roster.nextRosterStartAt).toBe("2026-11-27T16:00:00.000Z");
+    // The upcoming night is whole too: Saturday 28 November, 07:00.
+    expect(roster.nextHandOffTimeAt).toBe("2026-11-28T06:00:00.000Z");
   });
 
   test("the last night of a turn ends at 07:00, and the next person is the one who takes over", async () => {
@@ -178,5 +181,116 @@ describe("The roster of overnight active hours (17:00 to 07:00)", () => {
     // A new turn starts a second after the hand-off (the engine's seam).
     expect(roster.nextRosterStartAt).toBe("2026-11-23T16:00:01.000Z");
     expect(roster.nextHandOffTimeAt).toBe("2026-11-24T06:00:00.000Z");
+  });
+});
+
+const CARL: string = "0e310000-0000-4000-8000-0000000000c1";
+
+// Puts one weekly layer in place of the default one.
+function useLayer(data: {
+  timezone: string;
+  startsAt: Date;
+  restrictionTimes?: ReturnType<typeof dailyRestriction> | undefined;
+  userIds: Array<string>;
+}): void {
+  db.schedules[0]!["timezone"] = data.timezone;
+  db.layers.length = 0;
+  db.layerUsers.length = 0;
+
+  db.layers.push(
+    makeLayer({
+      id: LAYER,
+      scheduleId: SCHEDULE,
+      projectId: PROJECT,
+      name: "Layer 1",
+      startsAt: data.startsAt,
+      handOffTime: data.startsAt,
+      rotation: rotation(EventInterval.Week, 1),
+      restrictionTimes: data.restrictionTimes,
+    }),
+  );
+
+  for (const [index, userId] of data.userIds.entries()) {
+    db.layerUsers.push(
+      makeLayerUser({
+        id: `0e310000-0000-4000-8000-00000000020${index}`,
+        scheduleId: SCHEDULE,
+        layerId: LAYER,
+        projectId: PROJECT,
+        userId,
+        order: index + 1,
+      }),
+    );
+  }
+}
+
+describe("A rotation turn that starts at midnight inside an overnight window", () => {
+  test("the same person on call across it still ends the night at 07:00", async () => {
+    // One responder, turns from Monday 00:00 UTC, on call 17:00 to 07:00.
+    useLayer({
+      timezone: "UTC",
+      startsAt: at("2026-11-16T00:00:00Z"),
+      restrictionTimes: dailyRestriction("17:00", "07:00", "UTC"),
+      userIds: [BEN],
+    });
+
+    // Sunday 22 November 2026, 17:30 UTC: the night runs into the next turn.
+    const roster: Roster = await rosterAt(at("2026-11-22T17:30:00Z"));
+
+    expect(roster.currentUserId).toBe(BEN);
+    expect(roster.handOffTimeAt).toBe("2026-11-23T07:00:00.000Z");
+    expect(roster.nextUserId).toBe(BEN);
+    expect(roster.nextRosterStartAt).toBe("2026-11-23T17:00:00.000Z");
+    expect(roster.nextHandOffTimeAt).toBe("2026-11-24T07:00:00.000Z");
+  });
+
+  test("somebody else taking over at that midnight still takes over at midnight", async () => {
+    useLayer({
+      timezone: "UTC",
+      startsAt: at("2026-11-16T00:00:00Z"),
+      restrictionTimes: dailyRestriction("17:00", "07:00", "UTC"),
+      userIds: [BEN, ANA],
+    });
+
+    // Sunday 22 November 2026, 17:30 UTC: Ben's turn ends at midnight.
+    const roster: Roster = await rosterAt(at("2026-11-22T17:30:00Z"));
+
+    expect(roster.currentUserId).toBe(BEN);
+    expect(roster.handOffTimeAt).toBe("2026-11-22T23:59:59.999Z");
+    // Ana's turn starts a second after midnight (the engine's seam).
+    expect(roster.nextUserId).toBe(ANA);
+    expect(roster.nextRosterStartAt).toBe("2026-11-23T00:00:01.000Z");
+    expect(roster.nextHandOffTimeAt).toBe("2026-11-23T07:00:00.000Z");
+  });
+});
+
+describe("Hand-offs that are not a midnight split are kept", () => {
+  test("a cover over several turns of a layer with no active hours hands off at each turn, as before", async () => {
+    // Ben alone, turns from Monday 16:00 UTC, on call around the clock.
+    useLayer({
+      timezone: TIMEZONE,
+      startsAt: at("2026-11-16T16:00:00Z"),
+      userIds: [BEN],
+    });
+
+    // Carl covers Ben for three turns.
+    db.overrides.push(
+      makeOverride({
+        id: "0e310000-0000-4000-8000-000000000301",
+        projectId: PROJECT,
+        overrideUserId: BEN,
+        routeAlertsToUserId: CARL,
+        startsAt: at("2026-11-16T16:00:00Z"),
+        endsAt: at("2026-12-03T12:00:00Z"),
+      }),
+    );
+    db.users.push(makeUser({ id: CARL, name: "Carl", timezone: TIMEZONE }));
+
+    const roster: Roster = await rosterAt(at("2026-11-18T12:00:00Z"));
+
+    expect(roster.currentUserId).toBe(CARL);
+    // The end of Ben's turn, where the roster handed off before #11268 too.
+    expect(roster.handOffTimeAt).toBe("2026-11-23T16:00:00.000Z");
+    expect(roster.nextUserId).toBe(CARL);
   });
 });
